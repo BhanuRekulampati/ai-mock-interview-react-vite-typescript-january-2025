@@ -56,7 +56,7 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
     defaultValues: initialData || {},
   });
 
-  const { isValid, isSubmitting } = form.formState;
+  const { isSubmitting } = form.formState;
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
   const { userId } = useAuth();
@@ -75,70 +75,217 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
     // Step 1: Trim any surrounding whitespace
     let cleanText = responseText.trim();
 
-    // Step 2: Remove any occurrences of "json" or code block symbols (``` or `)
-    cleanText = cleanText.replace(/(json|```|`)/g, "");
+    // Step 2: Remove markdown code blocks if present
+    cleanText = cleanText.replace(/```json\s*/g, "");
+    cleanText = cleanText.replace(/```\s*/g, "");
+    cleanText = cleanText.replace(/`/g, "");
 
     // Step 3: Extract a JSON array by capturing text between square brackets
-    const jsonArrayMatch = cleanText.match(/\[.*\]/s);
+    const jsonArrayMatch = cleanText.match(/\[[\s\S]*\]/);
     if (jsonArrayMatch) {
       cleanText = jsonArrayMatch[0];
     } else {
       throw new Error("No JSON array found in response");
     }
 
-    // Step 4: Parse the clean JSON text into an array of objects
+    // Step 4: Fix common JSON issues
+    // Fix trailing commas
+    cleanText = cleanText.replace(/,(\s*[}\]])/g, "$1");
+    
+    // Fix unescaped newlines and control characters in string values
+    // This regex matches string values and escapes newlines/tabs within them
+    let inString = false;
+    let escaped = false;
+    let fixedText = "";
+    
+    for (let i = 0; i < cleanText.length; i++) {
+      const char = cleanText[i];
+      const prevChar = i > 0 ? cleanText[i - 1] : "";
+      
+      if (prevChar === "\\") {
+        escaped = !escaped;
+      } else {
+        escaped = false;
+      }
+      
+      if (char === '"' && !escaped) {
+        inString = !inString;
+        fixedText += char;
+      } else if (inString && (char === "\n" || char === "\r" || char === "\t")) {
+        // Escape newlines, carriage returns, and tabs within strings
+        if (char === "\n") fixedText += "\\n";
+        else if (char === "\r") fixedText += "\\r";
+        else if (char === "\t") fixedText += "\\t";
+      } else {
+        fixedText += char;
+      }
+    }
+    
+    cleanText = fixedText;
+
+    // Step 5: Try to parse the JSON
     try {
       return JSON.parse(cleanText);
     } catch (error) {
-      throw new Error("Invalid JSON format: " + (error as Error)?.message);
+      // If parsing fails, try to fix common issues
+      try {
+        // Try to fix unterminated strings by finding and closing them
+        let fixedText = cleanText;
+        
+        // Count quotes to find unbalanced ones
+        const quoteCount = (fixedText.match(/"/g) || []).length;
+        if (quoteCount % 2 !== 0) {
+          // Odd number of quotes - try to find and fix the issue
+          // Find the last unclosed quote and close it
+          const lastQuoteIndex = fixedText.lastIndexOf('"');
+          if (lastQuoteIndex > 0) {
+            // Check if it's inside a string value
+            const afterQuote = fixedText.substring(lastQuoteIndex + 1);
+            
+            // If after the quote there's no closing quote before comma/brace, add one
+            if (!afterQuote.match(/^[,\]\}]/)) {
+              // Try to find where the string should end
+              const nextComma = afterQuote.indexOf(',');
+              const nextBrace = afterQuote.indexOf('}');
+              const nextBracket = afterQuote.indexOf(']');
+              
+              let insertIndex = lastQuoteIndex + 1;
+              if (nextComma !== -1 && (nextBrace === -1 || nextComma < nextBrace) && (nextBracket === -1 || nextComma < nextBracket)) {
+                insertIndex = lastQuoteIndex + 1 + nextComma;
+              } else if (nextBrace !== -1 && (nextBracket === -1 || nextBrace < nextBracket)) {
+                insertIndex = lastQuoteIndex + 1 + nextBrace;
+              } else if (nextBracket !== -1) {
+                insertIndex = lastQuoteIndex + 1 + nextBracket;
+              }
+              
+              fixedText = fixedText.substring(0, insertIndex) + '"' + fixedText.substring(insertIndex);
+            }
+          }
+        }
+        
+        return JSON.parse(fixedText);
+      } catch (secondError) {
+        // If still failing, try a more aggressive approach - extract just the array content
+        console.error("JSON parsing error:", error);
+        console.error("Response text (first 500 chars):", cleanText.substring(0, 500));
+        
+        // Try to extract valid JSON objects from the array
+        const objects: any[] = [];
+        const objectMatches = cleanText.match(/\{[^}]*\}/g);
+        if (objectMatches) {
+          for (const match of objectMatches) {
+            try {
+              const obj = JSON.parse(match);
+              if (obj.question && obj.answer) {
+                objects.push(obj);
+              }
+            } catch {
+              // Skip invalid objects
+            }
+          }
+        }
+        
+        if (objects.length > 0) {
+          console.warn(`Extracted ${objects.length} valid objects from malformed JSON`);
+          return objects;
+        }
+        
+        throw new Error(`Invalid JSON format: ${(error as Error)?.message}. Please try again.`);
+      }
     }
   };
 
   const generateAiResponse = async (data: FormData) => {
-    const prompt = `
-        As an experienced prompt engineer, generate a JSON array containing 5 technical interview questions along with detailed answers based on the following job information. Each object in the array should have the fields "question" and "answer", formatted as follows:
+    try {
+      const prompt = `
+        Generate a valid JSON array with exactly 5 technical interview questions and answers. 
 
-        [
-          { "question": "<Question text>", "answer": "<Answer text>" },
-          ...
-        ]
+        Requirements:
+        - Return ONLY valid JSON, no markdown, no code blocks, no explanations
+        - Each object must have "question" and "answer" fields
+        - All strings must be properly escaped (use \\n for newlines, escape quotes with \\")
+        - No trailing commas
+        - Valid JSON format only
 
         Job Information:
-        - Job Position: ${data?.position}
-        - Job Description: ${data?.description}
-        - Years of Experience Required: ${data?.experience}
-        - Tech Stacks: ${data?.techStack}
+        - Position: ${data?.position}
+        - Description: ${data?.description}
+        - Experience: ${data?.experience} years
+        - Tech Stack: ${data?.techStack}
 
-        The questions should assess skills in ${data?.techStack} development and best practices, problem-solving, and experience handling complex requirements. Please format the output strictly as an array of JSON objects without any additional labels, code blocks, or explanations. Return only the JSON array with questions and answers.
+        Format:
+        [
+          {"question": "Question 1", "answer": "Answer 1"},
+          {"question": "Question 2", "answer": "Answer 2"},
+          {"question": "Question 3", "answer": "Answer 3"},
+          {"question": "Question 4", "answer": "Answer 4"},
+          {"question": "Question 5", "answer": "Answer 5"}
+        ]
+
+        Generate questions about ${data?.techStack} that assess technical skills, best practices, and problem-solving abilities. Return ONLY the JSON array, nothing else.
         `;
 
-    const aiResult = await chatSession.sendMessage(prompt);
-    const cleanedResponse = cleanAiResponse(aiResult.response.text());
+      const aiResult = await chatSession.sendMessage(prompt);
+      const responseText = aiResult.response.text();
+      
+      if (!responseText) {
+        throw new Error("Empty response from AI. Please try again.");
+      }
 
-    return cleanedResponse;
+      const cleanedResponse = cleanAiResponse(responseText);
+      return cleanedResponse;
+    } catch (error) {
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw new Error("Failed to generate AI response. Please check your API key and try again.");
+    }
   };
 
   const onSubmit = async (data: FormData) => {
     try {
       setLoading(true);
 
+      // Generate AI response
+      let aiResult;
+      try {
+        aiResult = await generateAiResponse(data);
+      } catch (error) {
+        console.error("AI Generation Error:", error);
+        toast.error("AI Generation Failed", {
+          description: error instanceof Error ? error.message : "Failed to generate interview questions. Please check your Gemini API key and try again.",
+        });
+        setLoading(false);
+        return;
+      }
+
       if (initialData) {
         // update
-        if (isValid) {
-          const aiResult = await generateAiResponse(data);
-
+        try {
           await updateDoc(doc(db, "interviews", initialData?.id), {
             questions: aiResult,
             ...data,
             updatedAt: serverTimestamp(),
-          }).catch((error) => console.log(error));
+          });
           toast(toastMessage.title, { description: toastMessage.description });
+          navigate("/generate", { replace: true });
+        } catch (error) {
+          console.error("Firebase Update Error:", error);
+          toast.error("Update Failed", {
+            description: error instanceof Error ? error.message : "Failed to update interview. Please try again.",
+          });
         }
       } else {
         // create a new mock interview
-        if (isValid) {
-          const aiResult = await generateAiResponse(data);
+        if (!userId) {
+          toast.error("Authentication Error", {
+            description: "You must be logged in to create an interview.",
+          });
+          setLoading(false);
+          return;
+        }
 
+        try {
           await addDoc(collection(db, "interviews"), {
             ...data,
             userId,
@@ -147,14 +294,18 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
           });
 
           toast(toastMessage.title, { description: toastMessage.description });
+          navigate("/generate", { replace: true });
+        } catch (error) {
+          console.error("Firebase Create Error:", error);
+          toast.error("Create Failed", {
+            description: error instanceof Error ? error.message : "Failed to create interview. Please check your Firebase configuration and try again.",
+          });
         }
       }
-
-      navigate("/generate", { replace: true });
     } catch (error) {
-      console.log(error);
-      toast.error("Error..", {
-        description: `Something went wrong. Please try again later`,
+      console.error("Unexpected Error:", error);
+      toast.error("Error", {
+        description: error instanceof Error ? error.message : "Something went wrong. Please try again later",
       });
     } finally {
       setLoading(false);
@@ -299,7 +450,7 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
             <Button
               type="submit"
               size={"sm"}
-              disabled={isSubmitting || !isValid || loading}
+              disabled={isSubmitting || loading}
             >
               {loading ? (
                 <Loader className="text-gray-50 animate-spin" />

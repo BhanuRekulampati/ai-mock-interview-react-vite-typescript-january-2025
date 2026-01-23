@@ -11,7 +11,7 @@ export const CreateEditPage = () => {
 
   useEffect(() => {
     const fetchInterview = async () => {
-      if (interviewId) {
+      if (interviewId && interviewId !== "create") {
         try {
           const interviewDoc = await getDoc(doc(db, "interviews", interviewId));
           if (interviewDoc.exists()) {

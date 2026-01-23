@@ -9,10 +9,12 @@ import {
   Video,
   VideoOff,
   WebcamIcon,
+  SkipForward,
+  CheckCircle2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import useSpeechToText, { ResultType } from "react-hook-speech-to-text";
-import { useParams } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import WebCam from "react-webcam";
 import { TooltipButton } from "./tooltip-button";
 import { toast } from "sonner";
@@ -32,6 +34,11 @@ interface RecordAnswerProps {
   question: { question: string; answer: string };
   isWebCam: boolean;
   setIsWebCam: (value: boolean) => void;
+  questionIndex?: number;
+  totalQuestions?: number;
+  onQuestionAnswered?: () => void;
+  onSkipQuestion?: () => void;
+  isAnswered?: boolean;
 }
 
 interface AIResponse {
@@ -43,6 +50,11 @@ export const RecordAnswer = ({
   question,
   isWebCam,
   setIsWebCam,
+  questionIndex: _questionIndex = 0,
+  totalQuestions = 5,
+  onQuestionAnswered,
+  onSkipQuestion,
+  isAnswered = false,
 }: RecordAnswerProps) => {
   const {
     interimResult,
@@ -63,6 +75,7 @@ export const RecordAnswer = ({
 
   const { userId } = useAuth();
   const { interviewId } = useParams();
+  const navigate = useNavigate();
 
   const recordUserAnswer = async () => {
     if (isRecording) {
@@ -167,6 +180,43 @@ export const RecordAnswer = ({
         toast.info("Already Answered", {
           description: "You have already answered this question",
         });
+        
+        // Still check if all questions are answered even if this one was already saved
+        if (interviewId) {
+          const allAnswersQuery = query(
+            collection(db, "userAnswers"),
+            where("userId", "==", userId),
+            where("mockIdRef", "==", interviewId)
+          );
+          
+          const allAnswersSnap = await getDocs(allAnswersQuery);
+          const answeredCount = allAnswersSnap.size;
+          
+          // Notify parent that this question is answered (for UI update)
+          if (onQuestionAnswered) {
+            onQuestionAnswered();
+          }
+          
+          if (answeredCount >= totalQuestions) {
+            setTimeout(() => {
+              toast.success("All questions answered!", {
+                description: "Redirecting to feedback page...",
+              });
+              navigate(`/generate/feedback/${interviewId}`, { replace: true });
+            }, 1500);
+          } else {
+            // Move to next question even if already answered
+            if (onQuestionAnswered) {
+              // Small delay to show the toast
+              setTimeout(() => {
+                onQuestionAnswered();
+              }, 500);
+            }
+          }
+        }
+        
+        setLoading(false);
+        setOpen(!open);
         return;
       } else {
         // save the user answer
@@ -183,6 +233,35 @@ export const RecordAnswer = ({
         });
 
         toast("Saved", { description: "Your answer has been saved.." });
+        
+        // Notify parent component that question was answered
+        if (onQuestionAnswered) {
+          onQuestionAnswered();
+        }
+        
+        // Check if all questions have been answered
+        if (interviewId) {
+          // Query to check how many answers have been saved for this interview
+          const allAnswersQuery = query(
+            collection(db, "userAnswers"),
+            where("userId", "==", userId),
+            where("mockIdRef", "==", interviewId)
+          );
+          
+          const allAnswersSnap = await getDocs(allAnswersQuery);
+          const answeredCount = allAnswersSnap.size;
+          
+          // If all questions are answered, navigate to feedback
+          if (answeredCount >= totalQuestions) {
+            // Wait a moment for the toast to show, then navigate to feedback
+            setTimeout(() => {
+              toast.success("All questions answered!", {
+                description: "Redirecting to feedback page...",
+              });
+              navigate(`/generate/feedback/${interviewId}`, { replace: true });
+            }, 1500);
+          }
+        }
       }
 
       setUserAnswer("");
@@ -229,7 +308,16 @@ export const RecordAnswer = ({
         )}
       </div>
 
-      <div className="flex itece justify-center gap-3">
+      {isAnswered && (
+        <div className="w-full mb-4 p-3 bg-green-50 border border-green-200 rounded-md flex items-center gap-2">
+          <CheckCircle2 className="min-w-5 min-h-5 text-green-600" />
+          <span className="text-sm text-green-800 font-medium">
+            This question has been answered
+          </span>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-center gap-3">
         <TooltipButton
           content={isWebCam ? "Turn Off" : "Turn On"}
           icon={
@@ -252,12 +340,14 @@ export const RecordAnswer = ({
             )
           }
           onClick={recordUserAnswer}
+          disbaled={isAnswered}
         />
 
         <TooltipButton
           content="Record Again"
           icon={<RefreshCw className="min-w-5 min-h-5" />}
           onClick={recordNewAnswer}
+          disbaled={isAnswered}
         />
 
         <TooltipButton
@@ -270,8 +360,18 @@ export const RecordAnswer = ({
             )
           }
           onClick={() => setOpen(!open)}
-          disbaled={!aiResult}
+          disbaled={!aiResult || isAnswered}
         />
+
+        {onSkipQuestion && (
+          <TooltipButton
+            content="Skip Question"
+            icon={<SkipForward className="min-w-5 min-h-5" />}
+            onClick={onSkipQuestion}
+            buttonVariant="outline"
+            buttonClassName="border-orange-300 hover:bg-orange-50"
+          />
+        )}
       </div>
 
       <div className="w-full mt-4 p-4 border rounded-md bg-gray-50">

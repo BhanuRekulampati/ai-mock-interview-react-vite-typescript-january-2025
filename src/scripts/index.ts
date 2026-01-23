@@ -7,9 +7,8 @@ import {
 const apiKey = import.meta.env.VITE_GEMINI_API_KEY!;
 const genAI = new GoogleGenerativeAI(apiKey);
 
-const model = genAI.getGenerativeModel({
-  model: "gemini-2.0-flash-exp",
-});
+// Use generateContent directly instead of chat session for better compatibility
+// The model will be created dynamically when needed
 
 const generationConfig = {
   temperature: 1,
@@ -38,7 +37,71 @@ const safetySettings = [
   },
 ];
 
-export const chatSession = model.startChat({
-  generationConfig,
-  safetySettings,
-});
+// Export a function to generate content instead of using a shared chat session
+export const generateContent = async (prompt: string) => {
+  // Verify API key is present
+  if (!apiKey || apiKey.includes("your_") || apiKey.includes("placeholder")) {
+    throw new Error("Gemini API key is missing or invalid. Please check your .env file.");
+  }
+
+  // Try different model names - using available models from API
+  const modelNames = [
+    "gemini-2.5-flash",
+    "models/gemini-2.5-flash",
+    "gemini-flash-latest",
+    "models/gemini-flash-latest",
+    "gemini-2.0-flash",
+    "models/gemini-2.0-flash",
+    "gemini-pro-latest",
+    "models/gemini-pro-latest",
+    "gemini-2.5-pro",
+    "models/gemini-2.5-pro",
+  ];
+  
+  let lastError: any = null;
+  
+  for (const modelName of modelNames) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig,
+        safetySettings,
+      });
+      
+      const result = await model.generateContent(prompt);
+      
+      console.log(`Successfully using model: ${modelName}`);
+      return result.response;
+    } catch (error: any) {
+      lastError = error;
+      // If this model doesn't work, try the next one
+      if (error.message?.includes("404") || 
+          error.message?.includes("not found") ||
+          error.message?.includes("is not found")) {
+        console.warn(`Model ${modelName} not available, trying next...`);
+        continue;
+      }
+      // For other errors (like API key issues), throw immediately
+      throw error;
+    }
+  }
+  
+  // If all models failed, provide a helpful error message
+  throw new Error(
+    `No available Gemini models found. Please check your API key. ` +
+    `Last error: ${lastError?.message || "Unknown error"}. ` +
+    `Make sure your API key (${apiKey.substring(0, 10)}...) is valid and has access to Gemini models.`
+  );
+};
+
+// For backward compatibility, create a chat-like interface
+export const chatSession = {
+  sendMessage: async (prompt: string) => {
+    const response = await generateContent(prompt);
+    return {
+      response: {
+        text: () => response.text(),
+      },
+    };
+  },
+};
