@@ -89,7 +89,7 @@ export const Feedback = () => {
   }, [interviewId, navigate, userId]);
 
   //   calculate the ratings out of 10
-
+ 
   const overAllRating = useMemo(() => {
     if (feedbacks.length === 0) return "0.0";
 
@@ -100,6 +100,45 @@ export const Feedback = () => {
 
     return (totalRatings / feedbacks.length).toFixed(1);
   }, [feedbacks]);
+
+  // Merge interview questions with user feedback so that
+  // even unanswered questions appear in the feedback list.
+  const mergedFeedbacks = useMemo(() => {
+    if (!interview) return [];
+
+    const byQuestion = new Map<string, UserAnswer>();
+    feedbacks.forEach((f) => {
+      byQuestion.set(f.question, f);
+    });
+
+    return interview.questions.map((q, index) => {
+      const existing = byQuestion.get(q.question);
+
+      if (existing) {
+        return {
+          ...existing,
+          _isAnswered: true,
+        } as UserAnswer & { _isAnswered: boolean };
+      }
+
+      // Synthetic entry for unanswered question
+      return {
+        id: `unanswered-${index}`,
+        mockIdRef: interview.id,
+        question: q.question,
+        correct_ans: q.answer,
+        user_ans: "Not answered",
+        feedback:
+          "No answer was recorded for this question. Review the expected answer carefully.",
+        rating: 0,
+        userId: userId || "",
+        // These fields are not shown in UI; use current time for shape compatibility
+        createdAt: new Date() as unknown as any,
+        updateAt: new Date() as unknown as any,
+        _isAnswered: false,
+      } as unknown as UserAnswer & { _isAnswered: boolean };
+    });
+  }, [interview, feedbacks, userId]);
 
   if (isLoading) {
     return <LoaderPage className="w-full h-[70vh]" />;
@@ -136,9 +175,9 @@ export const Feedback = () => {
 
       <Headings title="Interview Feedback" isSubHeading />
 
-      {feedbacks && (
+      {mergedFeedbacks && mergedFeedbacks.length > 0 && (
         <Accordion type="single" collapsible className="space-y-6">
-          {feedbacks.map((feed) => (
+          {mergedFeedbacks.map((feed: any) => (
             <AccordionItem
               key={feed.id}
               value={feed.id}

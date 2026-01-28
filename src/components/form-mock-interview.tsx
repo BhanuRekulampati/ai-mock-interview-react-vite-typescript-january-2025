@@ -23,6 +23,7 @@ import {
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { chatSession } from "@/scripts";
+import { extractTextFromPdf } from "@/lib/pdf";
 import {
   addDoc,
   collection,
@@ -42,10 +43,16 @@ const formSchema = z.object({
     .min(1, "Position is required")
     .max(100, "Position must be 100 characters or less"),
   description: z.string().min(10, "Description is required"),
-  experience: z.coerce
-    .number()
-    .min(0, "Experience cannot be empty or negative"),
-  techStack: z.string().min(1, "Tech stack must be at least a character"),
+  experience: z.coerce.number().min(0, "Experience cannot be empty or negative"),
+  techStack: z
+    .string()
+    .min(1, "Tech stack must be at least a character")
+    .max(1000, "Tech stack is too long"),
+  // This will hold extracted text from the uploaded PDF
+  resumeText: z
+    .string()
+    .min(50, "Please upload a resume in PDF format so we can generate questions.")
+    .max(20000, "Extracted resume text is too long."),
 });
 
 type FormData = z.infer<typeof formSchema>;
@@ -53,11 +60,28 @@ type FormData = z.infer<typeof formSchema>;
 export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
   const form = useForm<FormData>({
     resolver: zodResolver(formSchema),
-    defaultValues: initialData || {},
+    defaultValues:
+      initialData
+        ? {
+            position: initialData.position,
+            description: initialData.description,
+            experience: initialData.experience,
+            techStack: initialData.techStack,
+            resumeText: initialData.resume || "",
+          }
+        : {
+            position: "",
+            description: "",
+            experience: 0,
+            techStack: "",
+            resumeText: "",
+          },
   });
 
   const { isSubmitting } = form.formState;
   const [loading, setLoading] = useState(false);
+  const [isParsingPdf, setIsParsingPdf] = useState(false);
+  const [pdfFileName, setPdfFileName] = useState<string | null>(null);
   const navigate = useNavigate();
   const { userId } = useAuth();
 
@@ -195,10 +219,104 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
     }
   };
 
+  const inferTechStackFromResume = (text: string): string => {
+    const keywords = [
+      "React",
+      "React.js",
+      "TypeScript",
+      "JavaScript",
+      "Node.js",
+      "Express",
+      "Next.js",
+      "Angular",
+      "Vue",
+      "HTML",
+      "CSS",
+      "Tailwind",
+      "Redux",
+      "Zustand",
+      "MongoDB",
+      "PostgreSQL",
+      "MySQL",
+      "Firebase",
+      "AWS",
+      "Azure",
+      "Docker",
+      "Kubernetes",
+      "Python",
+      "Django",
+      "Flask",
+      "Java",
+      "Spring",
+    ];
+
+    const lower = text.toLowerCase();
+    const found = new Set<string>();
+
+    for (const kw of keywords) {
+      if (lower.includes(kw.toLowerCase())) {
+        found.add(kw);
+      }
+    }
+
+    return Array.from(found).join(", ");
+  };
+
+  const handlePdfChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    if (file.type !== "application/pdf") {
+      toast.error("Invalid file type", {
+        description: "Please upload a PDF resume file.",
+      });
+      return;
+    }
+
+    try {
+      setIsParsingPdf(true);
+      setPdfFileName(file.name);
+
+      const text = await extractTextFromPdf(file);
+
+      if (!text || text.length < 50) {
+        throw new Error(
+          "Could not extract enough text from the PDF. Please check that your resume is text-based (not just images)."
+        );
+      }
+
+      form.setValue("resumeText", text, { shouldValidate: true });
+
+      // Infer tech stack from resume text and pre-fill the field
+      const inferredStack = inferTechStackFromResume(text);
+      if (inferredStack) {
+        form.setValue("techStack", inferredStack, { shouldValidate: true });
+      }
+
+      toast("Resume uploaded", {
+        description:
+          "We extracted the text from your PDF and will use it to generate questions.",
+      });
+    } catch (error) {
+      console.error("PDF parse error:", error);
+      toast.error("Failed to read resume", {
+        description:
+          error instanceof Error
+            ? error.message
+            : "Could not read the PDF. Please try another file.",
+      });
+    } finally {
+      setIsParsingPdf(false);
+    }
+  };
+
   const generateAiResponse = async (data: FormData) => {
     try {
       const prompt = `
-        Generate a valid JSON array with exactly 5 technical interview questions and answers. 
+        You are an expert technical interviewer.
+        Analyze the candidate's resume below and generate a valid JSON array with exactly 5 technical interview questions and answers that are tailored to their background.
 
         Requirements:
         - Return ONLY valid JSON, no markdown, no code blocks, no explanations
@@ -212,6 +330,10 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
         - Description: ${data?.description}
         - Experience: ${data?.experience} years
         - Tech Stack: ${data?.techStack}
+        - Resume (RAW TEXT extracted from uploaded PDF, primary source of truth for questions):
+        """
+        ${data?.resumeText}
+        """
 
         Format:
         [
@@ -222,7 +344,12 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
           {"question": "Question 5", "answer": "Answer 5"}
         ]
 
-        Generate questions about ${data?.techStack} that assess technical skills, best practices, and problem-solving abilities. Return ONLY the JSON array, nothing else.
+        Generate questions based primarily on the candidate's resume. Focus on:
+        - Their actual experience, projects, and responsibilities
+        - The technologies, tools, and frameworks mentioned in the resume
+        - Depth of knowledge, best practices, and real-world problem-solving
+
+        Return ONLY the JSON array, nothing else.
         `;
 
       const aiResult = await chatSession.sendMessage(prompt);
@@ -263,8 +390,12 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
         // update
         try {
           await updateDoc(doc(db, "interviews", initialData?.id), {
+            position: data.position,
+            description: data.description,
+            experience: data.experience,
+            techStack: data.techStack,
+            resume: data.resumeText,
             questions: aiResult,
-            ...data,
             updatedAt: serverTimestamp(),
           });
           toast(toastMessage.title, { description: toastMessage.description });
@@ -287,7 +418,11 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
 
         try {
           await addDoc(collection(db, "interviews"), {
-            ...data,
+            position: data.position,
+            description: data.description,
+            experience: data.experience,
+            techStack: data.techStack,
+            resume: data.resumeText,
             userId,
             questions: aiResult,
             createdAt: serverTimestamp(),
@@ -319,6 +454,7 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
         description: initialData.description,
         experience: initialData.experience,
         techStack: initialData.techStack,
+        resumeText: initialData.resume || "",
       });
     }
   }, [initialData, form]);
@@ -349,6 +485,39 @@ export const FormMockInterview = ({ initialData }: FormMockInterviewProps) => {
           onSubmit={form.handleSubmit(onSubmit)}
           className="w-full p-8 rounded-lg flex-col flex items-start justify-start gap-6 shadow-md "
         >
+          <FormItem className="w-full space-y-2">
+            <div className="w-full flex items-center justify-between">
+              <FormLabel>Upload Resume (PDF)</FormLabel>
+              <FormMessage className="text-sm" />
+            </div>
+            <FormControl>
+              <Input
+                type="file"
+                accept="application/pdf"
+                disabled={loading || isParsingPdf}
+                onChange={handlePdfChange}
+              />
+            </FormControl>
+            {pdfFileName && (
+              <p className="text-xs text-muted-foreground mt-1">
+                Selected file: {pdfFileName}
+              </p>
+            )}
+            {isParsingPdf && (
+              <p className="text-xs text-muted-foreground mt-1">
+                Reading resume PDF...
+              </p>
+            )}
+            {/* hidden field to bind extracted text into the form */}
+            <FormField
+              control={form.control}
+              name="resumeText"
+              render={({ field }) => (
+                <input type="hidden" {...field} value={field.value || ""} />
+              )}
+            />
+          </FormItem>
+
           <FormField
             control={form.control}
             name="position"

@@ -16,7 +16,9 @@ export interface Interview {
   experience: number;
   userId: string;
   techStack: string;
-  questions: { question: string; answer: string }[];
+  // Optional raw resume text used to generate questions
+  resume?: string;
+  questions: { question: string; answer: string; difficulty?: string }[];
   createdAt: Timestamp;
   updateAt: Timestamp;
 }

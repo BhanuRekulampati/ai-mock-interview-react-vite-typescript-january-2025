@@ -90,7 +90,14 @@ export const MockInterviewPage = () => {
 
       {interview?.questions && interview?.questions.length > 0 && (
         <div className="mt-4 w-full flex flex-col items-start gap-4">
-          <QuestionSection questions={interview?.questions} />
+          <QuestionSection
+            questions={interview.questions}
+            position={interview.position}
+            description={interview.description}
+            experience={interview.experience}
+            techStack={interview.techStack}
+            resume={interview.resume}
+          />
         </div>
       )}
     </div>

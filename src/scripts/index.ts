@@ -74,13 +74,26 @@ export const generateContent = async (prompt: string) => {
       return result.response;
     } catch (error: any) {
       lastError = error;
+
+      const msg = error?.message || "";
+
       // If this model doesn't work, try the next one
-      if (error.message?.includes("404") || 
-          error.message?.includes("not found") ||
-          error.message?.includes("is not found")) {
+      if (
+        msg.includes("404") ||
+        msg.includes("not found") ||
+        msg.includes("is not found")
+      ) {
         console.warn(`Model ${modelName} not available, trying next...`);
         continue;
       }
+
+      // Friendlier error for quota/429 issues
+      if (msg.includes("429") || msg.toLowerCase().includes("quota")) {
+        throw new Error(
+          "Gemini API quota has been exceeded for this project. Please wait for your free daily limit to reset, or upgrade your Gemini plan / use a different API key."
+        );
+      }
+
       // For other errors (like API key issues), throw immediately
       throw error;
     }

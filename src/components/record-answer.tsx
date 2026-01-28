@@ -234,33 +234,10 @@ export const RecordAnswer = ({
 
         toast("Saved", { description: "Your answer has been saved.." });
         
-        // Notify parent component that question was answered
+        // Notify parent component that question was answered.
+        // Navigation to feedback is now controlled by the "End Interview" button.
         if (onQuestionAnswered) {
           onQuestionAnswered();
-        }
-        
-        // Check if all questions have been answered
-        if (interviewId) {
-          // Query to check how many answers have been saved for this interview
-          const allAnswersQuery = query(
-            collection(db, "userAnswers"),
-            where("userId", "==", userId),
-            where("mockIdRef", "==", interviewId)
-          );
-          
-          const allAnswersSnap = await getDocs(allAnswersQuery);
-          const answeredCount = allAnswersSnap.size;
-          
-          // If all questions are answered, navigate to feedback
-          if (answeredCount >= totalQuestions) {
-            // Wait a moment for the toast to show, then navigate to feedback
-            setTimeout(() => {
-              toast.success("All questions answered!", {
-                description: "Redirecting to feedback page...",
-              });
-              navigate(`/generate/feedback/${interviewId}`, { replace: true });
-            }, 1500);
-          }
         }
       }
 
