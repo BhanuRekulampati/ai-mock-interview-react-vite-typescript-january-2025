@@ -35,13 +35,13 @@ console.log("");
 const genAI = new GoogleGenerativeAI(apiKey);
 
 // Models to test - using available models
+
+// Update this section in your script
 const modelsToTest = [
-  "gemini-2.5-flash",
-  "models/gemini-2.5-flash",
-  "gemini-flash-latest",
-  "models/gemini-flash-latest",
-  "gemini-2.0-flash",
-  "models/gemini-2.0-flash",
+  "gemini-3-flash-preview",    // 2026 Latest (Recommended)
+  "gemini-1.5-flash",          // Extremely Stable Production
+  "gemini-1.5-pro",           // Better Reasoning, lower rate limits
+  "gemini-2.0-flash",          // Previous generation
 ];
 
 async function testModel(modelName) {
